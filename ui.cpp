@@ -54,11 +54,41 @@ std::string make_unique_path(const std::string& full_path) {
     std::string stem = (dot_pos == std::string::npos) ? name_with_ext : name_with_ext.substr(0, dot_pos);
     std::string ext = (dot_pos == std::string::npos) ? "" : name_with_ext.substr(dot_pos);
 
-    int index = 1;
+    std::string number = "1";
+    size_t suffix_start = stem.rfind('(');
+    if (suffix_start != std::string::npos && !stem.empty() && stem.back() == ')' &&
+        suffix_start + 1 < stem.size() - 1) {
+        std::string suffix = stem.substr(suffix_start + 1, stem.size() - suffix_start - 2);
+        bool is_number = std::all_of(suffix.begin(), suffix.end(), [](unsigned char ch) {
+            return ch >= '0' && ch <= '9';
+        });
+        if (is_number) {
+            stem.erase(suffix_start);
+            number = suffix;
+            for (size_t i = number.size(); i > 0; --i) {
+                if (number[i - 1] < '9') {
+                    ++number[i - 1];
+                    break;
+                }
+                number[i - 1] = '0';
+                if (i == 1) number.insert(number.begin(), '1');
+            }
+        }
+    }
+
     std::string candidate;
     do {
-        candidate = directory + stem + "(" + std::to_string(index) + ")" + ext;
-        ++index;
+        candidate = directory + stem + "(" + number + ")" + ext;
+        if (file_exists(candidate)) {
+            for (size_t i = number.size(); i > 0; --i) {
+                if (number[i - 1] < '9') {
+                    ++number[i - 1];
+                    break;
+                }
+                number[i - 1] = '0';
+                if (i == 1) number.insert(number.begin(), '1');
+            }
+        }
     } while (file_exists(candidate));
 
     return candidate;
@@ -348,6 +378,9 @@ void timer_cb(void* data) {
 
     if (!meas->isRunning()) return;
 
+    double interval = clamp_to_range(ui->time_input->value(), kMinIntervalS, kMaxIntervalS);
+    ui->time_input->value(interval);
+
     try {
         // Get the next data point from the logic layer
         MeasurementData d = meas->nextStep();
@@ -373,8 +406,5 @@ void timer_cb(void* data) {
 
 
     // Schedule next run based on user input
-    double interval = clamp_to_range(ui->time_input->value(), kMinIntervalS, kMaxIntervalS);
-    ui->time_input->value(interval);
-    
-    Fl::repeat_timeout(interval, timer_cb, ui);
+    Fl::add_timeout(interval, timer_cb, ui);
 }
