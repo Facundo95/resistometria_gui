@@ -4,6 +4,8 @@
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
+#include <iomanip>
+#include <locale>
 #include <stdexcept>
 
 #ifdef ENABLE_IEEE_HARDWARE
@@ -12,10 +14,40 @@
 
 namespace {
 constexpr double kMaxCurrentAmp = 0.1;
+constexpr int kOutputDecimalPlaces = 6;
 
 bool is_current_within_safe_limit(double current_amp) {
     return std::isfinite(current_amp) && current_amp > 0.0 && current_amp <= kMaxCurrentAmp;
 }
+
+#ifdef ENABLE_IEEE_HARDWARE
+const char* gpib_device_name(int addr) {
+    switch (addr) {
+        case 7: return "nanovoltimetro";
+        case 12: return "fuente de corriente";
+        case 16: return "multimetro";
+        default: return "equipo GPIB";
+    }
+}
+
+std::string gpib_device_label(int addr) {
+    return std::string(gpib_device_name(addr)) + " (addr=" + std::to_string(addr) + ")";
+}
+
+const char* gpib_status_description(long status, bool sending) {
+    if (status == 2) {
+        return sending
+            ? "el controlador GPIB no estaba configurado como emisor"
+            : "el controlador GPIB no estaba configurado como receptor";
+    }
+    if (status == 8) {
+        return sending
+            ? "tiempo de espera agotado o ningun equipo escuchando"
+            : "tiempo de espera agotado esperando la respuesta del equipo";
+    }
+    return "tipo de error GPIB no reconocido";
+}
+#endif
 }
 
 static constexpr bool DEBUG_FAKE_DATA = false; // Set to true to enable synthetic data generation without hardware
@@ -137,6 +169,9 @@ bool Measurement::start(const char* filename) {
         last_status_message = "No se pudo abrir el archivo de salida: " + std::string(filename);
         return false;
     }
+
+    salida.imbue(std::locale::classic());
+    salida << std::scientific << std::setprecision(kOutputDecimalPlaces);
         
     salida << "N,time(s),temp(ºC),current(mA),voltage(mV),resistance(Ohms)\n";
     salida.flush();
@@ -210,6 +245,8 @@ MeasurementData Measurement::perform_measurement_cycle() {
         throw std::runtime_error(last_status_message);
     }
 
+    d.current = configured_current_amp * 1e3;
+
     if (DEBUG_FAKE_DATA) {
         d.time = elapsed_time_seconds + std::chrono::duration<double>(
             std::chrono::steady_clock::now() - run_started_at).count();
@@ -223,11 +260,16 @@ MeasurementData Measurement::perform_measurement_cycle() {
         int len = 0;
         long int status = 0;
         enter(buffer, sizeof(buffer), &len, addr, &status);
-        if (status != 0 || len <= 0 || len >= static_cast<int>(sizeof(buffer))) {
-            char message[160];
-            std::snprintf(message, sizeof(message),
-                          "enter addr=%d fallo con status=%ld, len=%d", addr, status, len);
-            last_status_message = message;
+        if (status != 0) {
+            last_status_message = "Error al recibir datos de " + gpib_device_label(addr) +
+                ": " + gpib_status_description(status, false) +
+                " (longitud recibida: " + std::to_string(len) + ").";
+            std::cerr << last_status_message << "\n";
+            return false;
+        }
+        if (len <= 0 || len >= static_cast<int>(sizeof(buffer))) {
+            last_status_message = "Respuesta de " + gpib_device_label(addr) +
+                (len <= 0 ? " vacia." : " demasiado larga.");
             std::cerr << last_status_message << "\n";
             return false;
         }
@@ -235,10 +277,8 @@ MeasurementData Measurement::perform_measurement_cycle() {
         char *end = NULL;
         out = std::strtod(buffer, &end);
         if (end == buffer) {
-            char message[160];
-            std::snprintf(message, sizeof(message),
-                          "respuesta no numerica addr=%d: '%s'", addr, buffer);
-            last_status_message = message;
+            last_status_message = "Respuesta no numerica de " + gpib_device_label(addr) +
+                ": '" + buffer + "'.";
             std::cerr << last_status_message << "\n";
             return false;
         }
@@ -249,10 +289,9 @@ MeasurementData Measurement::perform_measurement_cycle() {
         long int status = 0;
         send(addr, (char*)cmd, &status);
         if (status != 0) {
-            char message[160];
-            std::snprintf(message, sizeof(message),
-                          "send addr=%d fallo con status=%ld: '%s'", addr, status, cmd);
-            last_status_message = message;
+            last_status_message = "Error al enviar comando a " + gpib_device_label(addr) +
+                ": " + gpib_status_description(status, true) +
+                ". Comando: '" + cmd + "'.";
             std::cerr << last_status_message << "\n";
             return false;
         }
@@ -277,7 +316,6 @@ MeasurementData Measurement::perform_measurement_cycle() {
     ok = ok && read_value(7, v_neg);
     ok = ok && read_value(16, t_neg);
 
-    d.current = configured_current_amp;
     d.valid = ok;
     if (ok) {
         d.temp = t_neg;
