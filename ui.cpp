@@ -336,17 +336,28 @@ void timer_cb(void* data) {
 
     if (!meas->isRunning()) return;
 
-    // Get the next data point from the logic layer
-    MeasurementData d = meas->nextStep();
+    try {
+        // Get the next data point from the logic layer
+        MeasurementData d = meas->nextStep();
 
-    // Update the visual charts
-    ui->res_time_chart->add_data(d.time, d.resistance);
-    ui->res_temp_chart->add_data(d.temp, d.resistance);
+        // Update the visual charts
+        ui->res_time_chart->add_data(d.time, d.resistance);
+        ui->res_temp_chart->add_data(d.temp, d.resistance);
 
 
-    // Force redraw to show new points
-    ui->res_time_chart->redraw();
-    ui->res_temp_chart->redraw();
+        // Force redraw to show new points
+        ui->res_time_chart->redraw();
+        ui->res_temp_chart->redraw();
+    }
+
+    catch (const std::exception& e) {
+        fl_alert("Error during measurement: %s", e.what());
+        return;
+    }
+    catch (...) {
+        fl_alert("Unknown error occurred during measurement.");
+        return;
+    }
 
 
     // Schedule next run based on user input

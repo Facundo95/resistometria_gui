@@ -224,6 +224,10 @@ MeasurementData Measurement::nextStep() {
         salida << d.n << "," << d.time << "," << d.temp << "," 
                << d.current << "," << d.voltage << "," << d.resistance << "\n";
         salida.flush();
+        if (!salida.good()) {
+            last_status_message = "Error al escribir en el archivo de salida.";
+            std::cerr << last_status_message << "\n";
+        }
     }
     return d;
 }
