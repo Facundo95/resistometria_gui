@@ -122,14 +122,28 @@ bool Measurement::start(const char* filename) {
         }
     }
 
+    if (salida.is_open()) salida.close();
+    salida.clear(); // Clear any error flags before opening a new file
     salida.open(filename);
-    if (salida.is_open()) {
-        salida << "N,time(s),temp(ºC),current(mA),voltage(mV),resistance(Ohms)\n";
-        active = true;
-        step_count = 1;
-        elapsed_time_seconds = 0.0;
-        return true;
+
+    if (!salida.is_open()) {
+        last_status_message = "No se pudo abrir el archivo de salida: " + std::string(filename);
+        return false;
     }
+        
+    salida << "N,time(s),temp(ºC),current(mA),voltage(mV),resistance(Ohms)\n";
+    salida.flush();
+    if (!salida.good()) {
+        last_status_message = "Error al escribir en el archivo de salida: " + std::string(filename);
+        salida.close();
+        return false;
+    }
+    
+    active = true;
+    step_count = 1;
+    elapsed_time_seconds = 0.0;
+    return true;
+    
 
     last_status_message = "No se pudo abrir el archivo de salida.";
     return false;
@@ -183,6 +197,43 @@ MeasurementData Measurement::perform_measurement_cycle() {
     }
 
 #ifdef ENABLE_IEEE_HARDWARE
+    // Devuelve true si la lectura fue valida
+    auto read_value = [&](int addr, double &out) -> bool {
+        char buffer[64] = {0};
+        int len = 0;
+        long int status = 0;
+        enter(buffer, sizeof(buffer), &len - 1, addr, &status);
+        if (status != 0 || len <= 0) {
+            last_status_message = "enter addr=%d fallo con status=%ld, len=%d", addr, status, len;
+            std::cerr << last_status_message << "\n";
+            return false;
+        }
+        buffer[len] = '\0';
+        char *end = NULL;
+        out = std::strtod(buffer, &end);
+        if (end == buffer) {
+            last_status_message = "respuesta no numerica addr=%d: '%s'", addr, buffer;
+            std::cerr << last_status_message << "\n";
+            return false;
+        }
+        return true;
+    };
+
+    auto send_command = [&](int addr, const char* cmd) -> bool {
+        long int status = 0;
+        send(addr, (char*)cmd, &status);
+        if (status != 0) {
+            last_status_message = "send addr=%d fallo con status=%ld: '%s'", addr, status, cmd;
+            std::cerr << last_status_message << "\n";
+            return false;
+        }
+        return true;
+    };
+
+    bool ok = true;
+    double v_pos = 0.0, v_neg = 0.0, t_pos = 0.0, t_neg = 0.0;
+    char order[64];
+    
     long int status = 0;
     int len = 0;
 
@@ -193,25 +244,29 @@ MeasurementData Measurement::perform_measurement_cycle() {
     double voltage_neg = 0.0;
 
     std::snprintf(order, sizeof(order), "sour:curr:ampl %.9g", configured_current_amp);
-    send(12, order, &status);
-    send(7, "sens:chan 1; :read?", &status);
-    send(16, ":read?", &status);
-    enter(voltage_ch, 32, &len, 7, &status);
-    enter(temp_ch, 32, &len, 16, &status);
-    voltage_pos = std::atof(voltage_ch);
+    ok = ok && send_command(12, order);
+    ok = ok && send_command(7, "sens:chan 1; :read?");
+    ok = ok && send_command(16, ":read?");
+    ok = ok && read_value(7, v_pos);
+    ok = ok && read_value(16, t_pos);
 
     std::snprintf(order, sizeof(order), "sour:curr:ampl %.9g", -configured_current_amp);
-    send(12, order, &status);
-    send(7, "sens:chan 1; :read?", &status);
-    send(16, ":read?", &status);
-    enter(voltage_ch, 32, &len, 7, &status);
-    enter(temp_ch, 32, &len, 16, &status);
-    voltage_neg = std::atof(voltage_ch);
+    ok = ok && send_command(12, order);
+    ok = ok && send_command(7, "sens:chan 1; :read?");
+    ok = ok && send_command(16, ":read?");
+    ok = ok && read_value(7, v_neg);
+    ok = ok && read_value(16, t_neg);
 
     d.current = configured_current_amp;
-    d.temp = std::atof(temp_ch);
-    d.voltage = (voltage_neg - voltage_pos) / 2.0;
-    d.resistance = std::fabs(d.voltage / configured_current_amp);
+    d.valid = ok;
+    if (ok) {
+        d.temp = t_neg;
+        d.voltage = (v_neg - v_pos) / 2.0;
+        d.resistance = (configured_current_amp != 0.0)
+            ? std::fabs(d.voltage / configured_current_amp) : 0.0;
+    } else {
+        d.temp = d.voltage = d.resistance = std::nan("");
+    }
 #endif
 
     return d;

@@ -11,6 +11,7 @@ struct MeasurementData {
     double current;
     double voltage;
     double resistance;
+    bool valid; // Indicates if the measurement is valid (true) or if there was an error (false)
 };
 
 class Measurement {
