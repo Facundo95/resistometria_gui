@@ -22,18 +22,9 @@ static MeasurementData generate_fake_data(int step, double time, double current_
            + 0.05  * std::sin(time * 0.3)                        // slow oscillation
            + 0.01  * ((std::rand() % 100) / 100.0 - 0.5);       // ±0.005 °C noise
  
-    // True resistance: ~0.25 Ohm, drifting slightly with temperature
-    double R_true = 0.25 + 0.0001 * (d.temp - 20.0);
- 
-    // Occasional glitch (1 in 50 samples)
-    if (std::rand() % 5 == 0)
-        R_true += 0.3 * ((std::rand() % 100) / 100.0 - 0.5);
- 
-    // Voltage from V = I·R, converted to mV; small offset + noise
-    double offset_mv  = -0.5;                                  // systematic offset
-    double noise_mv   = 0.002 * ((std::rand() % 100) / 100.0 - 0.5);
+    // Voltage is represented as elapsed time in synthetic output.
     d.current  = current_amp * 1e3;                              // A → mA
-    d.voltage  = time * 1000;//-(R_true * current_amp * 1e3) + offset_mv + noise_mv;  // mV
+    d.voltage  = time * 1000;//
     d.resistance = std::fabs(d.voltage / d.current);             // Ohm
  
     return d;
@@ -41,11 +32,9 @@ static MeasurementData generate_fake_data(int step, double time, double current_
 
 Measurement::Measurement()
     : active(false), step_count(1), hardware_connected(false), last_connection_success(false),
-      sample_interval_seconds(1.0), configured_current_amp(1e-1), elapsed_time_seconds(0.0) {}
+      configured_current_amp(1e-1), elapsed_time_seconds(0.0) {}
 
-void Measurement::set_acquisition_params(double interval_seconds, double current_amp) {
-    sample_interval_seconds = (interval_seconds > 0.0) ? interval_seconds : 1.0;
-
+void Measurement::set_current_amp(double current_amp) {
     if (current_amp < 0.0) current_amp = -current_amp;
     configured_current_amp = (current_amp > 0.0) ? current_amp : 1e-1;
 }
@@ -142,6 +131,7 @@ bool Measurement::start(const char* filename) {
     active = true;
     step_count = 1;
     elapsed_time_seconds = 0.0;
+    run_started_at = std::chrono::steady_clock::now();
     return true;
     
 
@@ -165,16 +155,22 @@ bool Measurement::resume() {
     }
 
     active = true;
+    run_started_at = std::chrono::steady_clock::now();
     last_connection_success = true;
     return true;
 }
 
 void Measurement::pause() {
+    if (active) {
+        elapsed_time_seconds += std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - run_started_at).count();
+    }
     active = false;
 }
 
 void Measurement::stop() {
     active = false;
+    hardware_connected = false;
 
     if (!DEBUG_FAKE_DATA) {
         #ifdef ENABLE_IEEE_HARDWARE
@@ -189,10 +185,10 @@ void Measurement::stop() {
 MeasurementData Measurement::perform_measurement_cycle() {
     MeasurementData d;
     d.n = step_count++;
-    elapsed_time_seconds += sample_interval_seconds;
-    d.time = elapsed_time_seconds;
 
     if (DEBUG_FAKE_DATA) {
+        d.time = elapsed_time_seconds + std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - run_started_at).count();
         return generate_fake_data(d.n, d.time, configured_current_amp);
     }
 
@@ -202,9 +198,12 @@ MeasurementData Measurement::perform_measurement_cycle() {
         char buffer[64] = {0};
         int len = 0;
         long int status = 0;
-        enter(buffer, sizeof(buffer), &len - 1, addr, &status);
-        if (status != 0 || len <= 0) {
-            last_status_message = "enter addr=%d fallo con status=%ld, len=%d", addr, status, len;
+        enter(buffer, sizeof(buffer), &len, addr, &status);
+        if (status != 0 || len <= 0 || len >= static_cast<int>(sizeof(buffer))) {
+            char message[160];
+            std::snprintf(message, sizeof(message),
+                          "enter addr=%d fallo con status=%ld, len=%d", addr, status, len);
+            last_status_message = message;
             std::cerr << last_status_message << "\n";
             return false;
         }
@@ -212,7 +211,10 @@ MeasurementData Measurement::perform_measurement_cycle() {
         char *end = NULL;
         out = std::strtod(buffer, &end);
         if (end == buffer) {
-            last_status_message = "respuesta no numerica addr=%d: '%s'", addr, buffer;
+            char message[160];
+            std::snprintf(message, sizeof(message),
+                          "respuesta no numerica addr=%d: '%s'", addr, buffer);
+            last_status_message = message;
             std::cerr << last_status_message << "\n";
             return false;
         }
@@ -223,7 +225,10 @@ MeasurementData Measurement::perform_measurement_cycle() {
         long int status = 0;
         send(addr, (char*)cmd, &status);
         if (status != 0) {
-            last_status_message = "send addr=%d fallo con status=%ld: '%s'", addr, status, cmd;
+            char message[160];
+            std::snprintf(message, sizeof(message),
+                          "send addr=%d fallo con status=%ld: '%s'", addr, status, cmd);
+            last_status_message = message;
             std::cerr << last_status_message << "\n";
             return false;
         }
@@ -233,15 +238,6 @@ MeasurementData Measurement::perform_measurement_cycle() {
     bool ok = true;
     double v_pos = 0.0, v_neg = 0.0, t_pos = 0.0, t_neg = 0.0;
     char order[64];
-    
-    long int status = 0;
-    int len = 0;
-
-    char order[64];
-    char voltage_ch[32];
-    char temp_ch[32];
-    double voltage_pos = 0.0;
-    double voltage_neg = 0.0;
 
     std::snprintf(order, sizeof(order), "sour:curr:ampl %.9g", configured_current_amp);
     ok = ok && send_command(12, order);
@@ -269,6 +265,8 @@ MeasurementData Measurement::perform_measurement_cycle() {
     }
 #endif
 
+    d.time = elapsed_time_seconds + std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - run_started_at).count();
     return d;
 }
 

@@ -239,9 +239,7 @@ void start_continue_cb(Fl_Widget* w, void* data) {
 
         double current_A = clamp_to_range(ui->current_input->value(), kMinCurrentA, kMaxCurrentA);
         ui->current_input->value(current_A);
-        double current_mA = current_A * 1e-3; // Convert to milliamps for the logic layer
-
-        meas->set_acquisition_params(interval, current_mA);
+        meas->set_current_amp(current_A);
 
         bool started_ok = false;
         if (currentState == "START") {

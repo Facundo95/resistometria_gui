@@ -1,6 +1,7 @@
 #ifndef MEASUREMENT_H
 #define MEASUREMENT_H
 
+#include <chrono>
 #include <fstream>
 #include <string>
 
@@ -17,7 +18,7 @@ struct MeasurementData {
 class Measurement {
 public:
     Measurement();
-    void set_acquisition_params(double interval_seconds, double current_milliamp);
+    void set_current_amp(double current_amp);
     bool start(const char* filename);
     bool resume();
     void pause();
@@ -34,9 +35,9 @@ private:
     bool hardware_connected;
     bool last_connection_success;
     std::string last_status_message;
-    double sample_interval_seconds;
     double configured_current_amp;
     double elapsed_time_seconds;
+    std::chrono::steady_clock::time_point run_started_at;
     
     bool connect_hardware();
     MeasurementData perform_measurement_cycle();

@@ -68,8 +68,13 @@ distclean: clean
 
 copy_ieee_dll:
 	@if [ -f "$(IEEE_DLL)" ]; then \
-		echo "Copying $(IEEE_DLL) next to $(TARGET)..."; \
-		cp -f "$(IEEE_DLL)" "./$$(basename "$(IEEE_DLL)")"; \
+		dst="./$$(basename "$(IEEE_DLL)")"; \
+		if [ -f "$$dst" ] && cmp -s "$(IEEE_DLL)" "$$dst"; then \
+			echo "$(IEEE_DLL) is already present next to $(TARGET)."; \
+		else \
+			echo "Copying $(IEEE_DLL) next to $(TARGET)..."; \
+			cp -f "$(IEEE_DLL)" "$$dst"; \
+		fi; \
 	else \
 		echo "Warning: $(IEEE_DLL) not found; skipping DLL copy."; \
 	fi
