@@ -4,10 +4,19 @@
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
+#include <stdexcept>
 
 #ifdef ENABLE_IEEE_HARDWARE
 #include "IEEE-C.H"
 #endif
+
+namespace {
+constexpr double kMaxCurrentAmp = 0.1;
+
+bool is_current_within_safe_limit(double current_amp) {
+    return std::isfinite(current_amp) && current_amp > 0.0 && current_amp <= kMaxCurrentAmp;
+}
+}
 
 static constexpr bool DEBUG_FAKE_DATA = false; // Set to true to enable synthetic data generation without hardware
 
@@ -32,14 +41,18 @@ static MeasurementData generate_fake_data(int step, double time, double current_
 
 Measurement::Measurement()
     : active(false), step_count(1), hardware_connected(false), last_connection_success(false),
-      configured_current_amp(1e-1), elapsed_time_seconds(0.0) {}
+      configured_current_amp(kMaxCurrentAmp), elapsed_time_seconds(0.0) {}
 
 void Measurement::set_current_amp(double current_amp) {
     if (current_amp < 0.0) current_amp = -current_amp;
-    configured_current_amp = (current_amp > 0.0) ? current_amp : 1e-1;
+    configured_current_amp = (current_amp > 0.0) ? current_amp : kMaxCurrentAmp;
 }
 
 bool Measurement::connect_hardware() {
+    if (!is_current_within_safe_limit(configured_current_amp)) {
+        last_status_message = "La corriente debe ser mayor que 0 A y no superar 0.1 A (100 mA).";
+        return false;
+    }
 
     if (DEBUG_FAKE_DATA) {
         last_status_message = "DEBUG: modo simulado activo, datos sinteticos generados.";
@@ -99,6 +112,11 @@ bool Measurement::connect_hardware() {
 
 bool Measurement::start(const char* filename) {
     last_connection_success = false;
+
+    if (!is_current_within_safe_limit(configured_current_amp)) {
+        last_status_message = "La corriente debe ser mayor que 0 A y no superar 0.1 A (100 mA).";
+        return false;
+    }
 
     if (!hardware_connected) {
         hardware_connected = connect_hardware();
@@ -185,6 +203,12 @@ void Measurement::stop() {
 MeasurementData Measurement::perform_measurement_cycle() {
     MeasurementData d;
     d.n = step_count++;
+
+    if (!is_current_within_safe_limit(configured_current_amp)) {
+        last_status_message = "La corriente debe ser mayor que 0 A y no superar 0.1 A (100 mA).";
+        active = false;
+        throw std::runtime_error(last_status_message);
+    }
 
     if (DEBUG_FAKE_DATA) {
         d.time = elapsed_time_seconds + std::chrono::duration<double>(

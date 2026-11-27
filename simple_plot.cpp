@@ -93,8 +93,8 @@ void SimplePlot::reset() {
     display_max_y = 1.0;
     x_ticks.clear();
     y_ticks.clear();
-    line_color = FL_BLUE;
     bounds(display_min_y, display_max_y); // Default initial view
+    redraw();
 }
 
 void SimplePlot::add_data(double x, double y) {

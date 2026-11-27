@@ -4,6 +4,8 @@
 #include <fstream>
 #include <algorithm>
 #include <cerrno>
+#include <cmath>
+#include <limits>
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <direct.h>
@@ -13,8 +15,9 @@
 #include "simple_plot.h"
 
 namespace {
-constexpr double kMinCurrentA = 1.0;
-constexpr double kMaxCurrentA = 100.0;
+constexpr double kMinCurrentMilliamp = 1.0;
+constexpr double kMaxCurrentMilliamp = 100.0;
+constexpr double kDefaultCurrentMilliamp = 100.0;
 constexpr double kMinIntervalS = 0.05;
 constexpr double kMaxIntervalS = 3600.0;
 
@@ -77,6 +80,17 @@ std::string folder_display_name(const std::string& path) {
 
     return trimmed.substr(slash_pos + 1);
 }
+
+void restore_start_controls(LabInterface* ui) {
+    ui->start_btn->label("START");
+    ui->start_btn->color(FL_GREEN);
+    ui->start_btn->redraw();
+    ui->stop_btn->deactivate();
+    ui->file_input->activate();
+    ui->time_input->activate();
+    ui->folder_btn->activate();
+    ui->current_input->activate();
+}
 }
 
 // Constructor: Setup the layout and widgets
@@ -109,9 +123,9 @@ LabInterface::LabInterface(Measurement* meas) : engine(meas) {
 
     // Current Input
     current_input = new Fl_Value_Input(380, 20, 50, 30, "Current (mA):");
-    current_input->value(100.0);
-    current_input->minimum(kMinCurrentA);
-    current_input->maximum(kMaxCurrentA);
+    current_input->value(kDefaultCurrentMilliamp);
+    current_input->minimum(kMinCurrentMilliamp);
+    current_input->maximum(std::numeric_limits<double>::max());
     current_input->step(0.5);
 
     // Interval Input
@@ -221,6 +235,18 @@ void start_continue_cb(Fl_Widget* w, void* data) {
     std::string currentState = btn->label();
     bool is_start_press = (currentState == "START");
 
+    if (is_start_press) {
+        double current_mA = ui->current_input->value();
+        if (!std::isfinite(current_mA) || current_mA > kMaxCurrentMilliamp) {
+            fl_alert("La corriente ingresada no puede superar 100 mA.");
+            ui->current_input->value(kDefaultCurrentMilliamp);
+            ui->res_time_chart->reset();
+            ui->res_temp_chart->reset();
+            restore_start_controls(ui);
+            return;
+        }
+    }
+
     if (currentState == "START") {
         ui->stop_btn->activate(); // <--- Enable the STOP button
         ui->stop_btn->color(FL_RED);
@@ -237,9 +263,10 @@ void start_continue_cb(Fl_Widget* w, void* data) {
         double interval = clamp_to_range(ui->time_input->value(), kMinIntervalS, kMaxIntervalS);
         ui->time_input->value(interval);
 
-        double current_A = clamp_to_range(ui->current_input->value(), kMinCurrentA, kMaxCurrentA);
-        ui->current_input->value(current_A);
-        meas->set_current_amp(current_A);
+        double current_mA = clamp_to_range(
+            ui->current_input->value(), kMinCurrentMilliamp, kMaxCurrentMilliamp);
+        ui->current_input->value(current_mA);
+        meas->set_current_amp(current_mA / 1000.0);
 
         bool started_ok = false;
         if (currentState == "START") {
@@ -277,11 +304,7 @@ void start_continue_cb(Fl_Widget* w, void* data) {
                 fl_alert("No fue posible iniciar la medicion.\n%s", meas->get_last_status_message().c_str());
             }
 
-            ui->stop_btn->deactivate();
-            ui->file_input->activate();
-            ui->time_input->activate();
-            ui->folder_btn->activate();
-            ui->current_input->activate();
+            restore_start_controls(ui);
         }
     } 
     else if (currentState == "PAUSE") {
@@ -307,25 +330,16 @@ void stop_cb(Fl_Widget* w, void* data) {
     meas->stop();
     Fl::remove_timeout(timer_cb, ui);
 
-    // 2. Show the Success Pop-up
-    // This function blocks execution until the user clicks "OK"
-    fl_message_title("Lab System Notification");
-    fl_message("Measurement completed successfully and data has been logged.");
-
-    // 3. Reset the Charts (Empty the graphs)
+    // 2. Reset the Charts (Empty the graphs)
     ui->res_time_chart->reset();
     ui->res_temp_chart->reset();
 
-    // 4. Reset the START button
-    ui->start_btn->label("START");
-    ui->start_btn->color(FL_GREEN);
-    ui->start_btn->redraw();
+    // 3. Reset the START button
+    restore_start_controls(ui);
 
-    ui->stop_btn->deactivate();
-    ui->file_input->activate();
-    ui->time_input->activate();
-    ui->folder_btn->activate();
-    ui->current_input->activate();
+    // 4. Show the Success Pop-up
+    fl_message_title("Lab System Notification");
+    fl_message("Measurement completed successfully and data has been logged.");
 }
 
 void timer_cb(void* data) {

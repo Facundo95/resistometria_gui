@@ -21,7 +21,7 @@ private:
     std::string y_axis_label;
     std::vector<Tick> x_ticks;
     std::vector<Tick> y_ticks;
-    Fl_Color line_color;
+    Fl_Color line_color = FL_BLUE;
     int x_exp = 0;
     int y_exp = 0;
 
