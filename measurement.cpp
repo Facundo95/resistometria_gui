@@ -50,27 +50,6 @@ const char* gpib_status_description(long status, bool sending) {
 #endif
 }
 
-static constexpr bool DEBUG_FAKE_DATA = false; // Set to true to enable synthetic data generation without hardware
-
-static MeasurementData generate_fake_data(int step, double time, double current_amp) {
-    MeasurementData d;
-    d.n       = step;
-    d.time    = time;
- 
-    // Temperature: starts at 20 °C, drifts up slowly with small noise
-    d.temp = 20.0
-           + 0.002 * time                                        // slow drift
-           + 0.05  * std::sin(time * 0.3)                        // slow oscillation
-           + 0.01  * ((std::rand() % 100) / 100.0 - 0.5);       // ±0.005 °C noise
- 
-    // Voltage is represented as elapsed time in synthetic output.
-    d.current  = current_amp * 1e3;                              // A → mA
-    d.voltage  = time * 1000;//
-    d.resistance = std::fabs(d.voltage / d.current);             // Ohm
- 
-    return d;
-}
-
 Measurement::Measurement()
     : active(false), step_count(1), hardware_connected(false), last_connection_success(false),
       configured_current_amp(kMaxCurrentAmp), elapsed_time_seconds(0.0) {}
@@ -84,12 +63,6 @@ bool Measurement::connect_hardware() {
     if (!is_current_within_safe_limit(configured_current_amp)) {
         last_status_message = "La corriente debe ser mayor que 0 A y no superar 0.1 A (100 mA).";
         return false;
-    }
-
-    if (DEBUG_FAKE_DATA) {
-        last_status_message = "DEBUG: modo simulado activo, datos sinteticos generados.";
-        std::cout << last_status_message << "\n";
-        return true;
     }
 
 #ifdef ENABLE_IEEE_HARDWARE
@@ -136,9 +109,9 @@ bool Measurement::connect_hardware() {
 
     return true;
 #else
-    last_status_message = "Modo simulado activo (ENABLE_IEEE_HARDWARE no definido).";
-    std::cout << last_status_message << "\n";
-    return true;
+    last_status_message = "No se puede iniciar la medicion: soporte IEEE/GPIB no habilitado.";
+    std::cerr << last_status_message << "\n";
+    return false;
 #endif
 }
 
@@ -225,19 +198,19 @@ void Measurement::stop() {
     active = false;
     hardware_connected = false;
 
-    if (!DEBUG_FAKE_DATA) {
-        #ifdef ENABLE_IEEE_HARDWARE
-            long int status = 0;
-            send(12, "sour:clear:imm", &status);
-        #endif
-    }
+#ifdef ENABLE_IEEE_HARDWARE
+    long int status = 0;
+    send(12, "sour:clear:imm", &status);
+#endif
 
     if (salida.is_open()) salida.close();
 }
 
 MeasurementData Measurement::perform_measurement_cycle() {
-    MeasurementData d;
+    MeasurementData d{};
     d.n = step_count++;
+    d.temp = d.voltage = d.resistance = std::nan("");
+    d.valid = false;
 
     if (!is_current_within_safe_limit(configured_current_amp)) {
         last_status_message = "La corriente debe ser mayor que 0 A y no superar 0.1 A (100 mA).";
@@ -246,12 +219,6 @@ MeasurementData Measurement::perform_measurement_cycle() {
     }
 
     d.current = configured_current_amp * 1e3;
-
-    if (DEBUG_FAKE_DATA) {
-        d.time = elapsed_time_seconds + std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - run_started_at).count();
-        return generate_fake_data(d.n, d.time, configured_current_amp);
-    }
 
 #ifdef ENABLE_IEEE_HARDWARE
     // Devuelve true si la lectura fue valida
